@@ -129,7 +129,7 @@ app.post('/api/token', async (c) => {
         'X-API-KEY': DECART_API_KEY,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ expiresIn: 300, allowedModels: ['lucy-2.1'] })
+      body: JSON.stringify({ expiresIn: 300, allowedModels: ['lucy-2.6'] })
     })
 
     if (!res.ok) {

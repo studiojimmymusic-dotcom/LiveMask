@@ -26,6 +26,11 @@ function createWindow(): void {
     mainWindow.show()
   })
 
+  mainWindow.webContents.on('console-message', (event) => {
+    const message = 'message' in event ? event.message : String(event)
+    console.log(`[renderer] ${message}`)
+  })
+
   mainWindow.webContents.setWindowOpenHandler((details) => {
     shell.openExternal(details.url)
     return { action: 'deny' }
@@ -37,7 +42,7 @@ function createWindow(): void {
         responseHeaders: {
           ...details.responseHeaders,
           'Content-Security-Policy': [
-            "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' http://localhost:* ws://localhost:* wss://* https://*.supabase.co wss://*.supabase.co https://*.decart.ai wss://*.decart.ai https://*.livekit.cloud wss://*.livekit.cloud https://*.up.railway.app https://fonts.googleapis.com https://fonts.gstatic.com"
+            "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' http://localhost:* ws://localhost:* wss://* https://*.supabase.co wss://*.supabase.co https://*.decart.ai wss://*.decart.ai https://*.lkc.decart.ai wss://*.lkc.decart.ai https://*.livekit.cloud wss://*.livekit.cloud https://*.up.railway.app https://fonts.googleapis.com https://fonts.gstatic.com"
           ]
         }
       })

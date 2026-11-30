@@ -3,6 +3,7 @@ import {
   createDecartClient,
   models,
   type ConnectionState,
+  type Logger,
   type RealTimeClient
 } from '@decartai/sdk'
 import { useAppStore } from '../store/appStore'
@@ -17,6 +18,47 @@ interface UseDecartSessionReturn {
   stopSession: () => void
   switchCharacter: (character: Character) => Promise<void>
   error: string | null
+}
+
+function decartLogger(onServerError: (message: string) => void): Logger {
+  const write =
+    (level: 'debug' | 'info' | 'warn' | 'error') =>
+    (message: string, data?: Record<string, unknown>) => {
+      const extra = data ? JSON.stringify(data) : ''
+      console[level]('[Livemask] decart', message, extra)
+      if (level === 'error' && typeof data?.error === 'string' && data.error.length > 0) {
+        onServerError(data.error)
+      }
+    }
+  return {
+    debug: write('debug'),
+    info: write('info'),
+    warn: write('warn'),
+    error: write('error')
+  }
+}
+
+async function fetchClientToken(backendUrl: string, accessToken: string): Promise<string> {
+  const tokenRes = await fetch(`${backendUrl}/api/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ supabase_access_token: accessToken })
+  })
+
+  const tokenData = (await tokenRes.json().catch(() => ({}))) as {
+    apiKey?: string
+    error?: string
+  }
+
+  if (tokenData.error === 'insufficient_credits') {
+    throw new Error('insufficient_credits')
+  }
+
+  if (!tokenRes.ok || !tokenData.apiKey) {
+    throw new Error(tokenData.error ?? 'token_failed')
+  }
+
+  return tokenData.apiKey
 }
 
 function mapDecartState(decartState: ConnectionState): SessionState {
@@ -105,37 +147,25 @@ export function useDecartSession(localStream: MediaStream | null): UseDecartSess
       }
 
       stopSession()
-      setState('fetching_token')
+      setState('connecting')
       setError(null)
 
+      let serverError = ''
       try {
-        const tokenRes = await fetch(`${backendUrl}/api/token`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ supabase_access_token: accessToken })
+        // Mint before connect and pass a static key. An async apiKeyProvider
+        // makes the SDK's redial look stale and abort with "Stale connect attempt".
+        const apiKey = await fetchClientToken(backendUrl, accessToken)
+        const decartClient = createDecartClient({
+          apiKey,
+          logger: decartLogger((message) => {
+            serverError = message
+          })
         })
-
-        const tokenData = (await tokenRes.json()) as {
-          apiKey?: string
-          expiresAt?: string
-          error?: string
-        }
-
-        if (!tokenRes.ok || !tokenData.apiKey) {
-          if (tokenData.error === 'insufficient_credits') {
-            setError('You have no credits left. Purchase credits to continue.')
-          } else {
-            setError("Couldn't connect to Livemask servers. Check your internet connection.")
-          }
-          setState('error')
-          return false
-        }
-
-        setState('connecting')
-
-        const decartClient = createDecartClient({ apiKey: tokenData.apiKey })
         const realtimeClient = await decartClient.realtime.connect(localStream, {
-          model: models.realtime('lucy-2.1'),
+          // One dial. A retry after Decart has already closed the socket races
+          // the teardown and surfaces as "Stale connect attempt".
+          retries: 0,
+          model: models.realtime('lucy-2.6'),
           onRemoteStream: (stream) => {
             setRemoteStream(stream)
           },
@@ -153,11 +183,26 @@ export function useDecartSession(localStream: MediaStream | null): UseDecartSess
         })
 
         return true
-      } catch {
+      } catch (err) {
+        const thrown = err instanceof Error ? err.message : String(err)
+        const detail =
+          serverError || (thrown === 'Stale connect attempt' ? '' : thrown)
+        console.error('[Livemask] AI session failed:', serverError || thrown, err)
         clientRef.current?.disconnect()
         clientRef.current = null
         setRemoteStream(null)
-        setError('Connection to the AI failed. Check your internet and try again.')
+        if (detail === 'insufficient_credits') {
+          setError('You have no credits left. Purchase credits to continue.')
+        } else if (
+          detail === 'token_failed' ||
+          detail === 'unauthorized' ||
+          detail === 'profile_not_found' ||
+          detail === 'missing_token'
+        ) {
+          setError("Couldn't connect to Livemask servers. Check your internet connection.")
+        } else {
+          setError(`Connection to the AI failed. ${detail}`)
+        }
         setState('error')
         return false
       }
@@ -167,9 +212,7 @@ export function useDecartSession(localStream: MediaStream | null): UseDecartSess
 
   // Deduct 2 credits per second while a session is live.
   useEffect(() => {
-    const active = (
-      ['fetching_token', 'connecting', 'connected', 'generating', 'reconnecting'] as SessionState[]
-    ).includes(state)
+    const active = (['connected', 'generating', 'reconnecting'] as SessionState[]).includes(state)
     if (!active) return
 
     const backendUrl = import.meta.env.VITE_BACKEND_URL
